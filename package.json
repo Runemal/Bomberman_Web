@@ -1,0 +1,23 @@
+{
+  "name": "bomberman-web",
+  "version": "1.0.0",
+  "description": "Bomberman clone as a web application (Phaser.js)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "server": "node server.js",
+    "start": "trap 'kill 0' EXIT INT; node server.js & vite"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^12.10.0",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "phaser": "^3.80.1"
+  },
+  "devDependencies": {
+    "vite": "^5.4.0"
+  }
+}
