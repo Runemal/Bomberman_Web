@@ -4,6 +4,7 @@ import {
   MAX_BOMBS, MAX_FIRE, MAX_SPEED, INVINCIBLE_DURATION, SHIELD_DURATION,
   PLAYER_KEYS, HUD_HEIGHT, CELL,
 } from '../config.js';
+import InvincibilityState from '../game/InvincibilityState.js';
 
 export default class Player extends Phaser.Physics.Arcade.Sprite {
   constructor(scene, playerIndex, gridRow, gridCol) {
@@ -22,7 +23,12 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     this.alive = true;
     this.isDying = false; // Guard against multiple death calls
     this.invincible = false;
+    this.invincibilityState = new InvincibilityState();
+    this._shieldInvincible = false;
+    this._respawnInvincible = false;
     this.score = 0;
+    this._walkElapsed = 0;
+    this._walkFrame = 0;
 
     // Power-up flags
     this.canKickBombs = false;
@@ -38,9 +44,6 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     // For bomb pass-through tracking
     this.insideBomb = null;
     this._bombCooldown = 0;
-
-    // Track occupied bomb cells globally (shared across all players)
-    if (!scene._bombCells) scene._bombCells = new Set();
 
     // Setup keys
     const keyMap = PLAYER_KEYS[playerIndex] || PLAYER_KEYS[0];
@@ -85,6 +88,7 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     }
 
     this.body.setVelocity(vx, vy);
+    this._updateMovementVisual(vx, vy, delta || 16);
 
     // Check if moved off the bomb (for pass-through)
     if (this.insideBomb) {
@@ -118,21 +122,17 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
 
     const col = Math.floor(this.x / TILE_SIZE);
     const row = Math.floor((this.y - HUD_HEIGHT) / TILE_SIZE);
-    const cellKey = `${row},${col}`;
-
     // Can only place bomb on floor (not wall, not block)
     if (row < 0 || row >= this.scene.grid.length ||
         col < 0 || col >= this.scene.grid[0].length) return;
     if (this.scene.grid[row][col] !== CELL.FLOOR) return;
 
     // Count actual active bombs on field (reliable, no counter desync)
-    const myActiveBombs = this.scene.bombs.getChildren().filter(
-      b => b.active && b.owner === this
-    ).length;
+    const myActiveBombs = this.scene.bombManager.activeForOwner(this).length;
     if (myActiveBombs >= this.bombCount) return;
 
     // Check if cell is already occupied by any bomb
-    if (this.scene._bombCells.has(cellKey)) return;
+    if (this.scene.bombManager.hasAt(row, col)) return;
 
     // Also check active bombs as backup
     const existing = this.scene.bombs.getChildren().find(
@@ -142,9 +142,6 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
 
     this._bombCooldown = 250;
 
-    // Mark cell as occupied immediately
-    this.scene._bombCells.add(cellKey);
-
     this.scene.events.emit('place-bomb', {
       row, col, range: this.fireRange, owner: this,
       manual: this.canDetonate,
@@ -152,11 +149,28 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
   }
 
   _detonateOldestBomb() {
-    const myBombs = this.scene.bombs.getChildren().filter(
-      b => b.active && b.owner === this
-    );
-    if (myBombs.length > 0) {
-      myBombs[0].manualDetonate();
+    this.scene.bombManager.detonateOldest(this);
+  }
+
+  _updateMovementVisual(vx, vy, delta) {
+    const moving = vx !== 0 || vy !== 0;
+    if (!moving) {
+      this._walkElapsed = 0;
+      if (this._walkFrame !== 0) {
+        this._walkFrame = 0;
+        this.setTexture(`player${this.playerIndex}`);
+      }
+      return;
+    }
+
+    if (vx < 0) this.setFlipX(true);
+    else if (vx > 0) this.setFlipX(false);
+
+    this._walkElapsed += delta;
+    const nextFrame = Math.floor(this._walkElapsed / 130) % 2 + 1;
+    if (nextFrame !== this._walkFrame) {
+      this._walkFrame = nextFrame;
+      this.setTexture(`player${this.playerIndex}-walk${nextFrame}`);
     }
   }
 
@@ -166,9 +180,8 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
   isStandingOnOwnBomb() {
     const col = Math.floor(this.x / TILE_SIZE);
     const row = Math.floor((this.y - HUD_HEIGHT) / TILE_SIZE);
-    return this.scene.bombs.getChildren().some(
-      b => b.active && b.owner === this && b.gridRow === row && b.gridCol === col
-    );
+    const bomb = this.scene.bombManager.getAt(row, col);
+    return Boolean(bomb?.active && bomb.owner === this);
   }
 
   addPowerUp(type) {
@@ -215,32 +228,23 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     const type = this.powerUpHistory.pop();
     if (!type) return null;
 
-    switch (type) {
-      case 'bomb':
-        this.bombCount = Math.max(this.bombCount - 1, DEFAULT_BOMB_COUNT);
-        break;
-      case 'fire':
-        this.fireRange = Math.max(this.fireRange - 1, DEFAULT_FIRE_RANGE);
-        break;
-      case 'speed':
-        this.moveSpeed = Math.max(this.moveSpeed - 30, DEFAULT_SPEED);
-        break;
-      case 'kick':
-        this.canKickBombs = false;
-        this.canPassBombs = false;
-        break;
-      case 'detonate':
-        this.canDetonate = false;
-        break;
-      case 'shield':
+    // Recompute stackable/capability powers from history. Directly decrementing
+    // breaks at caps and disabling a boolean power breaks duplicate pickups.
+    const count = powerType => this.powerUpHistory.filter(item => item === powerType).length;
+    this.bombCount = Math.min(DEFAULT_BOMB_COUNT + count('bomb'), MAX_BOMBS);
+    this.fireRange = Math.min(DEFAULT_FIRE_RANGE + count('fire'), MAX_FIRE);
+    this.moveSpeed = Math.min(DEFAULT_SPEED + count('speed') * 30, MAX_SPEED);
+    this.canKickBombs = this.powerUpHistory.includes('kick');
+    this.canPassBombs = this.canKickBombs;
+    this.canDetonate = this.powerUpHistory.includes('detonate');
+    this.canPassWalls = this.powerUpHistory.includes('wall_pass');
+
+    if (type === 'shield' && !this.powerUpHistory.includes('shield')) {
         this.hasShield = false;
-        this.invincible = false;
+        this._shieldInvincible = false;
+        this._syncInvincibility();
         if (this.shieldTimer) this.shieldTimer.remove();
         if (this.shieldGfx) this.shieldGfx.clear();
-        break;
-      case 'wall_pass':
-        this.canPassWalls = false;
-        break;
     }
 
     if (this.scene.acquiredPowerUps) {
@@ -253,7 +257,8 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
 
   _activateShield() {
     this.hasShield = true;
-    this.invincible = true;
+    this._shieldInvincible = true;
+    this._syncInvincibility();
     if (!this.shieldGfx) {
       this.shieldGfx = this.scene.add.graphics();
       this.shieldGfx.setDepth(6);
@@ -268,10 +273,17 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
 
     this.shieldTimer = this.scene.time.delayedCall(SHIELD_DURATION, () => {
       this.hasShield = false;
-      this.invincible = false;
+      this._shieldInvincible = false;
+      this._syncInvincibility();
       if (this.shieldGfx) this.shieldGfx.clear();
       this.scene.tweens.killTweensOf(this);
     });
+  }
+
+  _syncInvincibility() {
+    this.invincibilityState.set('shield', this._shieldInvincible);
+    this.invincibilityState.set('respawn', this._respawnInvincible);
+    this.invincible = this.invincibilityState.active;
   }
 
   die() {
@@ -298,7 +310,8 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     this.y = row * TILE_SIZE + TILE_SIZE / 2 + HUD_HEIGHT;
     this.alive = true;
     this.isDying = false;
-    this.invincible = true;
+    this._respawnInvincible = true;
+    this._syncInvincibility();
     this.insideBomb = null;
     this.setActive(true);
     this.setVisible(true);
@@ -306,6 +319,9 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
     this.setAlpha(1);
     this.setScale(1);
     this.setAngle(0);
+    this._walkElapsed = 0;
+    this._walkFrame = 0;
+    this.setTexture(`player${this.playerIndex}`);
 
     this.scene.tweens.add({
       targets: this,
@@ -314,7 +330,8 @@ export default class Player extends Phaser.Physics.Arcade.Sprite {
       repeat: Math.floor(INVINCIBLE_DURATION / 300),
       yoyo: true,
       onComplete: () => {
-        this.invincible = false;
+        this._respawnInvincible = false;
+        this._syncInvincibility();
         this.setAlpha(1);
       },
     });

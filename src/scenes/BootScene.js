@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { TILE_SIZE, PLAYER_COLORS, ENEMY_TYPES } from '../config.js';
+import { TILE_SIZE, ENEMY_TYPES } from '../config.js';
 
 export default class BootScene extends Phaser.Scene {
   constructor() {
@@ -68,15 +68,22 @@ export default class BootScene extends Phaser.Scene {
     blockG.destroy();
 
     // ── Players (5 distinct styles) ──
-    this._drawPlayer(0, 0x00aaff, 'helmet');   // Blue — bomber jacket + helmet
-    this._drawPlayer(1, 0xff4444, 'cap');      // Red — hoodie + cap
-    this._drawPlayer(2, 0x44cc44, 'visor');    // Green — vest + visor
-    this._drawPlayer(3, 0xffaa00, 'crown');    // Orange — robe + crown
-    this._drawPlayer(4, 0xaa44ff, 'armor');    // Purple — armor + shield
+    [
+      [0, 0x00aaff, 'helmet'], // Blue — bomber jacket + helmet
+      [1, 0xff4444, 'cap'],    // Red — hoodie + cap
+      [2, 0x44cc44, 'visor'],  // Green — vest + visor
+      [3, 0xffaa00, 'crown'],  // Orange — robe + crown
+      [4, 0xaa44ff, 'armor'],  // Purple — armor + shield
+    ].forEach(([index, color, style]) => {
+      this._drawPlayer(index, color, style, 'idle');
+      this._drawPlayer(index, color, style, 'walk1');
+      this._drawPlayer(index, color, style, 'walk2');
+    });
 
     // ── Enemies (6 distinct shapes) ──
-    Object.entries(ENEMY_TYPES).forEach(([key, cfg]) => {
-      this._drawEnemy(cfg);
+    Object.values(ENEMY_TYPES).forEach(cfg => {
+      this._drawEnemy(cfg, false);
+      this._drawEnemy(cfg, true);
     });
 
     // ── Bomb ──
@@ -145,177 +152,237 @@ export default class BootScene extends Phaser.Scene {
   }
 
   // ── Player sprite generator ──
-  _drawPlayer(index, color, style) {
+  _drawPlayer(index, color, style, pose = 'idle') {
     const s = TILE_SIZE;
     const g = this.make.graphics({ add: false });
     const cx = s / 2;
     const skinColor = 0xffddbb;
+    const dark = Phaser.Display.Color.IntegerToColor(color).darken(35).color;
+    const light = Phaser.Display.Color.IntegerToColor(color).brighten(35).color;
+    const step = pose === 'walk1' ? -1 : (pose === 'walk2' ? 1 : 0);
+    const leftFootX = 12 + step * 2;
+    const rightFootX = 30 - step * 2;
+    const armShift = step * 2;
 
-    // Head (common)
+    // Soft contact shadow gives every hero a grounded silhouette.
+    g.fillStyle(0x05050a, 0.35);
+    g.fillEllipse(cx, 43, pose === 'idle' ? 27 : 30, 7);
+
+    // Legs and boots are drawn behind the torso and alternate while walking.
+    g.fillStyle(0x303044);
+    g.fillRoundedRect(leftFootX, 30, 7, 11, 2);
+    g.fillRoundedRect(rightFootX, 30, 7, 11, 2);
+    g.fillStyle(0x15151e);
+    g.fillRoundedRect(leftFootX - 1, 38 + Math.max(0, step), 9, 4, 1);
+    g.fillRoundedRect(rightFootX - 1, 38 + Math.max(0, -step), 9, 4, 1);
+
+    // Arms move in the opposite phase to the feet.
+    g.fillStyle(dark);
+    g.fillRoundedRect(6, 20 + armShift, 7, 12, 3);
+    g.fillRoundedRect(35, 20 - armShift, 7, 12, 3);
     g.fillStyle(skinColor);
-    g.fillCircle(cx, 12, 8);
+    g.fillCircle(9, 30 + armShift, 3);
+    g.fillCircle(39, 30 - armShift, 3);
 
-    // Eyes (common)
-    g.fillStyle(0xffffff);
-    g.fillCircle(cx - 3, 11, 3);
-    g.fillCircle(cx + 3, 11, 3);
-    g.fillStyle(0x222222);
-    g.fillCircle(cx - 2, 11, 1.5);
-    g.fillCircle(cx + 4, 11, 1.5);
+    // Torso base, outline and a small highlight for better readability.
+    g.fillStyle(color);
+    g.fillRoundedRect(10, 17, 28, 17, 5);
+    g.lineStyle(2, dark, 1);
+    g.strokeRoundedRect(10, 17, 28, 17, 5);
+    g.fillStyle(light, 0.35);
+    g.fillRoundedRect(13, 19, 4, 11, 2);
 
-    // Body style
+    // Head, hairline and face outline.
+    g.fillStyle(0x12121a, 0.3);
+    g.fillCircle(cx + 1, 12, 10);
+    g.fillStyle(skinColor);
+    g.fillCircle(cx, 11, 9);
+    g.lineStyle(1, 0x9b6d52, 0.8);
+    g.strokeCircle(cx, 11, 9);
+
+    // Style-specific equipment and chest emblems.
     switch (style) {
-      case 'helmet': // Blue — bomber jacket
+      case 'helmet':
         g.fillStyle(color);
-        g.fillRoundedRect(10, 18, s - 20, 14, 3);
-        g.fillStyle(0x333333);
-        g.fillRect(cx - 1, 18, 2, 14); // zipper
-        g.fillStyle(color);
-        g.fillRoundedRect(10, 4, s - 20, 10, 4); // helmet
-        g.fillStyle(0xffffff, 0.3);
-        g.fillRect(14, 6, s - 28, 2);
-        // Arms
-        g.fillStyle(skinColor);
-        g.fillRect(6, 20, 4, 8);
-        g.fillRect(s - 10, 20, 4, 8);
-        // Legs
-        g.fillStyle(0x333355);
-        g.fillRect(12, 32, 6, 10);
-        g.fillRect(s - 18, 32, 6, 10);
-        // Boots
+        g.fillRoundedRect(13, 2, 22, 10, 5);
+        g.lineStyle(2, dark);
+        g.strokeRoundedRect(13, 2, 22, 10, 5);
+        g.fillStyle(0xdff6ff, 0.75);
+        g.fillRoundedRect(16, 5, 16, 3, 1);
+        g.fillStyle(0x242436);
+        g.fillRect(cx - 1, 18, 2, 15);
+        g.fillStyle(0xffcc33);
+        g.fillCircle(cx, 25, 3);
         g.fillStyle(0x222222);
-        g.fillRect(11, 38, 7, 4);
-        g.fillRect(s - 18, 38, 7, 4);
+        g.fillRect(cx - 1, 20, 2, 4);
         break;
-      case 'cap': // Red — cap + hoodie
+      case 'cap':
+        g.lineStyle(3, dark);
+        g.strokeCircle(cx, 18, 12); // hood rim
         g.fillStyle(color);
-        g.fillRoundedRect(10, 18, s - 20, 14, 3);
-        g.fillStyle(color);
-        g.fillRoundedRect(8, 2, s - 18, 10, 3);
-        g.fillRect(6, 10, 14, 3); // visor
-        g.fillStyle(skinColor);
-        g.fillRect(6, 20, 4, 8);
-        g.fillRect(s - 10, 20, 4, 8);
-        g.fillStyle(0x444444);
-        g.fillRect(12, 32, 6, 10);
-        g.fillRect(s - 18, 32, 6, 10);
-        g.fillStyle(0x222222);
-        g.fillRect(11, 38, 7, 4);
-        g.fillRect(s - 18, 38, 7, 4);
+        g.fillRoundedRect(12, 2, 23, 8, 4);
+        g.fillRoundedRect(8, 8, 18, 4, 2);
+        g.lineStyle(1, dark);
+        g.strokeRoundedRect(12, 2, 23, 8, 4);
+        g.fillStyle(0xffffff, 0.85);
+        g.fillTriangle(cx, 21, cx - 4, 27, cx + 4, 27);
+        g.fillStyle(dark);
+        g.fillCircle(cx - 5, 19, 1);
+        g.fillCircle(cx + 5, 19, 1);
         break;
-      case 'visor': // Green — visor + vest
-        g.fillStyle(color);
-        g.fillRoundedRect(10, 18, s - 20, 14, 3);
+      case 'visor':
         g.fillStyle(0x222222);
-        g.fillRoundedRect(10, 6, s - 20, 8, 3);
-        g.fillStyle(0x88ccff, 0.6);
-        g.fillRoundedRect(12, 8, s - 24, 4, 2);
-        g.fillStyle(skinColor);
-        g.fillRect(6, 20, 4, 8);
-        g.fillRect(s - 10, 20, 4, 8);
-        g.fillStyle(0x555555);
-        g.fillRect(12, 32, 6, 10);
-        g.fillRect(s - 18, 32, 6, 10);
-        g.fillStyle(0x222222);
-        g.fillRect(11, 38, 7, 4);
-        g.fillRect(s - 18, 38, 7, 4);
+        g.fillRoundedRect(12, 5, 24, 9, 4);
+        g.fillStyle(0x88eeff, 0.9);
+        g.fillRoundedRect(14, 7, 20, 5, 2);
+        g.fillStyle(0xffffff, 0.55);
+        g.fillRect(17, 8, 8, 1);
+        g.fillStyle(0x18231a);
+        g.fillRect(14, 20, 20, 3);
+        g.fillStyle(0xaaffaa);
+        g.fillRect(18, 25, 12, 2);
         break;
-      case 'crown': // Orange — crown + robe
-        g.fillStyle(color);
-        g.fillRoundedRect(8, 18, s - 16, 16, 3);
+      case 'crown':
         g.fillStyle(0xffcc00);
-        g.fillRect(12, 2, s - 24, 6);
-        g.fillTriangle(14, 2, 18, 0, 22, 2);
-        g.fillTriangle(cx - 2, 2, cx, 0, cx + 2, 2);
-        g.fillTriangle(s - 22, 2, s - 18, 0, s - 14, 2);
-        g.fillStyle(skinColor);
-        g.fillRect(6, 22, 4, 8);
-        g.fillRect(s - 10, 22, 4, 8);
-        g.fillStyle(0x886633);
-        g.fillRect(12, 34, 6, 8);
-        g.fillRect(s - 18, 34, 6, 8);
-        g.fillStyle(0x664422);
-        g.fillRect(11, 38, 7, 4);
-        g.fillRect(s - 18, 38, 7, 4);
+        g.fillRect(13, 4, 22, 6);
+        g.fillTriangle(13, 4, 15, 0, 20, 5);
+        g.fillTriangle(20, 4, cx, 0, 28, 5);
+        g.fillTriangle(28, 5, 34, 0, 35, 5);
+        g.lineStyle(1, 0x9a6500);
+        g.strokeRect(13, 4, 22, 6);
+        g.fillStyle(0xff3366);
+        g.fillCircle(cx, 7, 2);
+        g.fillStyle(0xfff0a0);
+        g.fillRect(cx - 2, 19, 4, 13);
+        g.fillStyle(0xffcc00);
+        g.fillCircle(cx, 24, 2);
         break;
-      case 'armor': // Purple — armor + shield
-        g.fillStyle(0x666688);
-        g.fillRoundedRect(8, 18, s - 16, 14, 3);
+      case 'armor':
+        g.fillStyle(0x73738f);
+        g.fillRoundedRect(8, 17, 9, 8, 3);
+        g.fillRoundedRect(31, 17, 9, 8, 3);
+        g.lineStyle(1, 0x343449);
+        g.strokeRoundedRect(8, 17, 9, 8, 3);
+        g.strokeRoundedRect(31, 17, 9, 8, 3);
+        g.fillStyle(0x5c5c78);
+        g.fillRoundedRect(13, 3, 22, 9, 3);
+        g.fillStyle(0x191924);
+        g.fillRect(15, 8, 18, 3);
         g.fillStyle(color);
-        g.fillRoundedRect(10, 19, s - 20, 6, 2);
-        g.fillStyle(0x444466);
-        g.fillRect(cx - 1, 18, 2, 14);
-        g.fillStyle(skinColor);
-        g.fillRect(6, 20, 4, 8);
-        g.fillRect(s - 10, 20, 4, 8);
-        g.fillStyle(0x666688);
-        g.fillRect(12, 32, 6, 10);
-        g.fillRect(s - 18, 32, 6, 10);
-        g.fillStyle(0x444466);
-        g.fillRect(11, 38, 7, 4);
-        g.fillRect(s - 18, 38, 7, 4);
+        g.fillCircle(cx, 25, 6);
+        g.fillStyle(0xe7dcff);
+        g.fillTriangle(cx, 21, cx - 4, 24, cx, 30);
+        g.fillTriangle(cx, 21, cx + 4, 24, cx, 30);
         break;
     }
 
-    g.generateTexture(`player${index}`, s, s);
+    // Eyes stay crisp on top of helmets and accessories.
+    if (style !== 'visor' && style !== 'armor') {
+      g.fillStyle(0xffffff);
+      g.fillCircle(cx - 3, 11, 2.5);
+      g.fillCircle(cx + 3, 11, 2.5);
+      g.fillStyle(0x171722);
+      g.fillCircle(cx - 2.5, 11.5, 1.2);
+      g.fillCircle(cx + 3.5, 11.5, 1.2);
+    }
+
+    const textureKey = pose === 'idle' ? `player${index}` : `player${index}-${pose}`;
+    g.generateTexture(textureKey, s, s);
     g.destroy();
   }
 
   // ── Enemy sprite generator ──
-  _drawEnemy(cfg) {
+  _drawEnemy(cfg, alternate = false) {
     const s = TILE_SIZE;
     const g = this.make.graphics({ add: false });
     const cx = s / 2;
-    const cy = s / 2;
+    const cy = s / 2 + (alternate ? 1 : 0);
     const color = cfg.color;
+    const dark = Phaser.Display.Color.IntegerToColor(color).darken(40).color;
+    const light = Phaser.Display.Color.IntegerToColor(color).brighten(35).color;
+
+    g.fillStyle(0x05050a, 0.3);
+    g.fillEllipse(cx, 42, alternate ? 29 : 25, 7);
 
     if (cfg.canPassWalls) {
       // Ghost — translucent wavy body
-      g.fillStyle(color, 0.5);
-      g.fillCircle(cx, cy - 4, 12);
-      g.fillRect(8, cy - 4, s - 16, 14);
+      g.fillStyle(color, 0.62);
+      g.fillCircle(cx, cy - 5, 13);
+      g.fillRect(8, cy - 5, s - 16, 15);
       // Wavy bottom
-      g.fillCircle(12, s - 10, 5);
+      const wave = alternate ? 2 : 0;
+      g.fillCircle(12, s - 10 + wave, 5);
       g.fillCircle(cx - 4, s - 8, 5);
-      g.fillCircle(cx + 4, s - 8, 5);
+      g.fillCircle(cx + 4, s - 8 + wave, 5);
       g.fillCircle(s - 12, s - 10, 5);
+      g.lineStyle(2, dark, 0.65);
+      g.strokeCircle(cx, cy - 5, 13);
     } else if (cfg.chasesPlayer && cfg.speed > 100) {
       // Hunter — spiky, aggressive
       g.fillStyle(color);
-      g.fillCircle(cx, cy, 12);
+      g.fillCircle(cx, cy, alternate ? 13 : 12);
       // Spikes
       g.fillTriangle(cx, 2, cx - 5, 10, cx + 5, 10);
       g.fillTriangle(s - 6, cy, s - 14, cy - 5, s - 14, cy + 5);
       g.fillTriangle(6, cy, 14, cy - 5, 14, cy + 5);
       g.fillTriangle(cx, s - 6, cx - 5, s - 14, cx + 5, s - 14);
+      g.lineStyle(2, dark);
+      g.strokeCircle(cx, cy, alternate ? 13 : 12);
+      g.fillStyle(0xffcc00);
+      g.fillTriangle(cx, 18, cx - 3, 24, cx + 3, 24);
     } else if (cfg.chasesPlayer) {
       // Smart — square body with antenna
       g.fillStyle(color);
-      g.fillRoundedRect(8, 10, s - 16, s - 18, 4);
+      g.fillRoundedRect(8, 10, s - 16, s - 18, alternate ? 7 : 4);
+      g.lineStyle(2, dark);
+      g.strokeRoundedRect(8, 10, s - 16, s - 18, alternate ? 7 : 4);
       // Antenna
       g.fillRect(cx - 2, 2, 4, 10);
       g.fillStyle(0xff4444);
       g.fillCircle(cx, 2, 3);
+      g.fillStyle(0x153315);
+      g.fillRect(13, 29, 22, 4);
+      g.fillStyle(0x88ff88);
+      g.fillRect(16, 30, alternate ? 7 : 4, 2);
     } else if (cfg.runsFromBombs) {
       // Coward — round, teardrop eyes
       g.fillStyle(color);
-      g.fillCircle(cx, cy + 2, 14);
+      g.fillEllipse(cx, cy + 2, alternate ? 31 : 28, alternate ? 25 : 29);
+      g.lineStyle(2, dark);
+      g.strokeEllipse(cx, cy + 2, alternate ? 31 : 28, alternate ? 25 : 29);
       // Sweat drop
       g.fillStyle(0x88ddff);
       g.fillTriangle(s - 10, 8, s - 12, 14, s - 8, 14);
+      g.fillCircle(s - 10, 14, 2);
     } else if (cfg.speed > 100) {
       // Fast — elongated, streamlined
       g.fillStyle(color);
-      g.fillTriangle(s - 4, cx, 6, 8, 6, s - 8);
-      g.fillRect(6, 12, 8, s - 24);
+      const nose = alternate ? s - 2 : s - 5;
+      g.fillTriangle(nose, cx, 7, 8, 7, s - 8);
+      g.fillStyle(light);
+      g.fillTriangle(13, 13, 4, 7, 9, 19);
+      g.fillTriangle(13, 35, 4, 41, 9, 29);
+      g.fillStyle(dark);
+      g.fillRect(7, 16, 5, s - 32);
     } else {
       // Normal — round blob with horns
       g.fillStyle(color);
-      g.fillCircle(cx, cy, 13);
+      g.fillEllipse(cx, cy, alternate ? 30 : 27, alternate ? 25 : 29);
+      g.lineStyle(2, dark);
+      g.strokeEllipse(cx, cy, alternate ? 30 : 27, alternate ? 25 : 29);
       // Horns
-      g.fillStyle(Phaser.Display.Color.IntegerToColor(color).brighten(20).color);
+      g.fillStyle(light);
       g.fillTriangle(10, 8, 14, 2, 18, 10);
       g.fillTriangle(s - 18, 8, s - 14, 2, s - 10, 10);
+    }
+
+    // Gloss and tiny feet make the enemies readable against the grass.
+    g.fillStyle(light, cfg.canPassWalls ? 0.28 : 0.45);
+    g.fillEllipse(cx - 6, cy - 8, 7, 4);
+    if (!cfg.canPassWalls && cfg.speed <= 100) {
+      g.fillStyle(dark);
+      g.fillRoundedRect(11 + (alternate ? 2 : 0), 37, 9, 5, 2);
+      g.fillRoundedRect(28 - (alternate ? 2 : 0), 37, 9, 5, 2);
     }
 
     // Eyes (all types)
@@ -346,7 +413,7 @@ export default class BootScene extends Phaser.Scene {
       g.strokePath();
     }
 
-    g.generateTexture(`enemy-${cfg.label}`, s, s);
+    g.generateTexture(`enemy-${cfg.label}${alternate ? '-move' : ''}`, s, s);
     g.destroy();
   }
 

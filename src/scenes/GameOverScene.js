@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
 import { BOARD_WIDTH, BOARD_HEIGHT, HUD_HEIGHT, GAME_WIDTH, GAME_HEIGHT } from '../config.js';
+import api from '../api.js';
 
 export default class GameOverScene extends Phaser.Scene {
   constructor() {
@@ -36,7 +37,7 @@ export default class GameOverScene extends Phaser.Scene {
 
     // Menu items
     const items = [
-      { text: '[ ЗАНОВО ]', color: '#44ff44', action: () => this.scene.start('GameScene', { level: 0, score: 0, lives: 3, savedPowerUps: [], difficulty: this.difficulty }) },
+      { text: '[ ЗАНОВО ]', color: '#44ff44', action: () => this._restartGame() },
       { text: '[ МЕНЮ ]', color: '#aaaaff', action: () => this.scene.start('MenuScene') },
     ];
 
@@ -68,6 +69,30 @@ export default class GameOverScene extends Phaser.Scene {
     this.input.keyboard.on('keydown-ESC', () => this.scene.start('MenuScene'));
 
     this._updateMenu(items);
+  }
+
+  async _restartGame() {
+    if (this.isStartingGame) return;
+    this.isStartingGame = true;
+
+    let run = null;
+    if (api.isLoggedIn()) {
+      try {
+        run = await api.startRun(this.difficulty);
+      } catch (error) {
+        console.error('Failed to start verified run:', error);
+      }
+    }
+
+    this.scene.start('GameScene', {
+      level: 0,
+      score: 0,
+      lives: 3,
+      savedPowerUps: [],
+      difficulty: this.difficulty,
+      runSeed: run?.seed,
+      runId: run?.id || null,
+    });
   }
 
   _updateMenu(items) {

@@ -55,25 +55,31 @@ export default class Bomb extends Phaser.Physics.Arcade.Sprite {
     if (this.exploding) return;
     this.exploding = true;
 
-    // Free the cell immediately
-    if (this.scene._bombCells) {
-      this.scene._bombCells.delete(`${this.gridRow},${this.gridCol}`);
-    }
-
-    this.scene.tweens.killTweensOf(this);
-    this.setScale(1);
-
     this.scene.events.emit('bomb-exploded', {
       row: this.gridRow,
       col: this.gridCol,
       range: this.range,
+      bomb: this,
     });
+
+    this.destroySilently();
+  }
+
+  /** Remove a bomb without starting a second explosion (chain/death cleanup). */
+  destroySilently() {
+    if (this._disposed) return;
+    this._disposed = true;
+    this.exploding = true;
+
+    if (this.scene.bombManager) this.scene.bombManager.unregister(this);
+    this.scene.tweens.killTweensOf(this);
+    this.setScale(1);
 
     if (this.timer) this.timer.remove();
     if (this.manualIndicator) this.manualIndicator.destroy();
     this.setActive(false);
     this.setVisible(false);
-    this.body.enable = false;
+    if (this.body) this.body.enable = false;
     this.destroy();
   }
 

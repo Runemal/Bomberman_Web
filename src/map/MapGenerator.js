@@ -7,7 +7,7 @@ export default class MapGenerator {
    * @param {number} playerCount - number of players (for spawn clearing)
    * @returns {number[][]} 2D array of CELL types
    */
-  static generate(blockDensity = 0.5, playerCount = 1) {
+  static generate(blockDensity = 0.5, playerCount = 1, random = Math.random) {
     const grid = [];
 
     for (let row = 0; row < GRID_ROWS; row++) {
@@ -22,7 +22,7 @@ export default class MapGenerator {
           grid[row][col] = CELL.WALL;
         }
         // Random blocks
-        else if (Math.random() < blockDensity) {
+        else if (random() < blockDensity) {
           grid[row][col] = CELL.BLOCK;
         }
         else {
@@ -74,7 +74,7 @@ export default class MapGenerator {
    * @param {number} playerCount
    * @returns {{row:number, col:number}[]}
    */
-  static getEnemySpawns(grid, count, playerCount) {
+  static getEnemySpawns(grid, count, playerCount, random = Math.random) {
     const safeSpawns = this.getSpawns(playerCount);
     const safeSet = new Set();
 
@@ -98,7 +98,7 @@ export default class MapGenerator {
 
     // Fisher-Yates shuffle
     for (let i = candidates.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(random() * (i + 1));
       [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
     }
     return candidates.slice(0, count);

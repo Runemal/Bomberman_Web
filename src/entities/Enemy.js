@@ -1,5 +1,6 @@
 import Phaser from 'phaser';
-import { TILE_SIZE, CELL, ENEMY_TYPES, HUD_HEIGHT } from '../config.js';
+import { TILE_SIZE, ENEMY_TYPES, HUD_HEIGHT } from '../config.js';
+import EnemyNavigator from '../game/EnemyNavigator.js';
 
 export default class Enemy extends Phaser.Physics.Arcade.Sprite {
   constructor(scene, type, gridRow, gridCol, grid) {
@@ -23,6 +24,8 @@ export default class Enemy extends Phaser.Physics.Arcade.Sprite {
     this.targetX = x;
     this.targetY = y;
     this.moveTimer = 0;
+    this.visualPhase = (gridRow * 97 + gridCol * 53) % 360;
+    this.moveFrame = false;
 
     scene.add.existing(this);
     scene.physics.add.existing(this);
@@ -43,6 +46,23 @@ export default class Enemy extends Phaser.Physics.Arcade.Sprite {
         this._chooseDirection(row, col, time);
       }
     }
+
+    this._updateMovementVisual(time);
+  }
+
+  _updateMovementVisual(time) {
+    const moving = this.state === 'moving';
+    const nextFrame = moving && Math.floor((time + this.visualPhase) / 170) % 2 === 1;
+    if (nextFrame !== this.moveFrame) {
+      this.moveFrame = nextFrame;
+      this.setTexture(`enemy-${this.cfg.label}${nextFrame ? '-move' : ''}`);
+    }
+
+    if (this.direction === 2) this.setFlipX(true);
+    else if (this.direction === 3) this.setFlipX(false);
+
+    const pulse = Math.sin((time + this.visualPhase) / 190);
+    this.setScale(1 + pulse * 0.025, 1 - pulse * 0.018);
   }
 
   _gridRow() {
@@ -103,13 +123,31 @@ export default class Enemy extends Phaser.Physics.Arcade.Sprite {
 
     // Pick direction based on AI type
     if (this.cfg.runsFromBombs) {
-      const awayDir = this._directionAwayFromBombs(row, col, dirs);
+      const awayDir = EnemyNavigator.directionToSafety(
+        this.grid,
+        { row, col },
+        this.scene.bombs.getChildren().filter(bomb => bomb.active),
+        { allowBlocks: this.canPassWalls },
+      );
       this.direction = awayDir !== null ? awayDir : this._pickRandom(dirs);
     } else if (this.cfg.chasesPlayer && Math.random() < 0.65) {
       const target = this._findNearestPlayer(row, col);
-      this.direction = target
-        ? this._directionTowards(row, col, target.row, target.col, dirs)
-        : this._pickRandom(dirs);
+      const pathDirection = target
+        ? EnemyNavigator.directionTowards(
+          this.grid,
+          { row, col },
+          target,
+          {
+            allowBlocks: this.canPassWalls,
+            blockedCells: new Set(
+              this.scene.bombs.getChildren()
+                .filter(bomb => bomb.active)
+                .map(bomb => `${bomb.gridRow},${bomb.gridCol}`),
+            ),
+          },
+        )
+        : null;
+      this.direction = pathDirection !== null ? pathDirection : this._pickRandom(dirs);
     } else {
       this.direction = this._pickRandom(dirs);
     }
@@ -134,61 +172,15 @@ export default class Enemy extends Phaser.Physics.Arcade.Sprite {
   }
 
   _getAvailableDirections(row, col, includeBlocks = false) {
-    const dirs = [];
-    const checks = [
-      { dir: 0, dr: -1, dc: 0 },
-      { dir: 1, dr: 1, dc: 0 },
-      { dir: 2, dr: 0, dc: -1 },
-      { dir: 3, dr: 0, dc: 1 },
-    ];
-
-    for (const { dir, dr, dc } of checks) {
-      const nr = row + dr;
-      const nc = col + dc;
-      if (nr >= 0 && nr < this.grid.length && nc >= 0 && nc < this.grid[0].length) {
-        const cell = this.grid[nr][nc];
-        if (cell === CELL.FLOOR) {
-          dirs.push(dir);
-        } else if (includeBlocks && cell === CELL.BLOCK) {
-          dirs.push(dir);
-        }
-      }
-    }
-    return dirs;
-  }
-
-  _directionAwayFromBombs(row, col, available) {
-    const bombs = this.scene.bombs.getChildren().filter(b => b.active);
-    if (bombs.length === 0) return null;
-
-    let nearestBomb = null;
-    let minDist = Infinity;
-    bombs.forEach(b => {
-      const dist = Math.abs(b.gridRow - row) + Math.abs(b.gridCol - col);
-      if (dist < minDist) {
-        minDist = dist;
-        nearestBomb = { row: b.gridRow, col: b.gridCol };
-      }
+    const blockedCells = new Set(
+      this.scene.bombs.getChildren()
+        .filter(bomb => bomb.active)
+        .map(bomb => `${bomb.gridRow},${bomb.gridCol}`),
+    );
+    return EnemyNavigator.availableDirections(this.grid, row, col, {
+      allowBlocks: includeBlocks,
+      blockedCells,
     });
-
-    if (!nearestBomb || minDist > 5) return null;
-
-    const dr = row - nearestBomb.row;
-    const dc = col - nearestBomb.col;
-    const dirPriority = [];
-
-    if (Math.abs(dr) >= Math.abs(dc)) {
-      dirPriority.push(dr > 0 ? 0 : 1);
-      dirPriority.push(dc > 0 ? 2 : 3);
-    } else {
-      dirPriority.push(dc > 0 ? 2 : 3);
-      dirPriority.push(dr > 0 ? 0 : 1);
-    }
-
-    for (const d of dirPriority) {
-      if (available.includes(d)) return d;
-    }
-    return available[Phaser.Math.Between(0, available.length - 1)];
   }
 
   _findNearestPlayer(row, col) {
@@ -207,21 +199,6 @@ export default class Enemy extends Phaser.Physics.Arcade.Sprite {
     });
 
     return nearest;
-  }
-
-  _directionTowards(fromRow, fromCol, toRow, toCol, available) {
-    const dr = toRow - fromRow;
-    const dc = toCol - fromCol;
-
-    if (Math.abs(dr) > Math.abs(dc)) {
-      const pref = dr > 0 ? 1 : 0;
-      if (available.includes(pref)) return pref;
-    } else {
-      const pref = dc > 0 ? 3 : 2;
-      if (available.includes(pref)) return pref;
-    }
-
-    return available[Phaser.Math.Between(0, available.length - 1)];
   }
 
   die() {

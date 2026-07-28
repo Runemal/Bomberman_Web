@@ -79,7 +79,7 @@ export default class AboutScene extends Phaser.Scene {
     donateBtn.on('pointerover', () => donateBtn.setColor('#ffffff'));
     donateBtn.on('pointerout', () => donateBtn.setColor('#ffdd44'));
     donateBtn.on('pointerdown', () => {
-      window.open('https://github.com/Runemal', '_blank');
+      window.open('https://t.me/runemal', '_blank');
     });
 
     // Version

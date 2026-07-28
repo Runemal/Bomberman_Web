@@ -5,6 +5,16 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     assetsDir: 'assets',
+    // Phaser is intentionally isolated into a long-lived vendor chunk.
+    chunkSizeWarningLimit: 1600,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('/node_modules/phaser/')) return 'phaser';
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 3000,

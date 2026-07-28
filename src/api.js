@@ -1,4 +1,5 @@
 // API client for Bomberman backend
+import { normalizeSaveState, serializeSaveState } from './game/SaveState.js';
 
 const API_BASE = '/api';
 
@@ -13,11 +14,21 @@ class ApiClient {
     const headers = { 'Content-Type': 'application/json' };
     if (this.token) headers['X-Token'] = this.token;
 
-    const opts = { method, headers };
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    const opts = { method, headers, signal: controller.signal };
     if (body) opts.body = JSON.stringify(body);
 
-    const res = await fetch(`${API_BASE}${path}`, opts);
-    const data = await res.json();
+    let res;
+    try {
+      res = await fetch(`${API_BASE}${path}`, opts);
+    } catch (error) {
+      if (error.name === 'AbortError') throw new Error('Сервер не отвечает');
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+    const data = await res.json().catch(() => ({}));
 
     if (!res.ok) {
       throw new Error(data.error || 'Ошибка запроса');
@@ -49,11 +60,15 @@ class ApiClient {
   }
 
   logout() {
+    const request = this.token
+      ? this._request('POST', '/logout').catch(() => {})
+      : Promise.resolve();
     this.token = null;
     this.nick = null;
     this.playerId = null;
     localStorage.removeItem('bomberman_token');
     localStorage.removeItem('bomberman_nick');
+    return request;
   }
 
   isLoggedIn() {
@@ -64,13 +79,13 @@ class ApiClient {
 
   async saveGame(state) {
     if (!this.token) return;
-    return this._request('POST', '/state', state);
+    return this._request('POST', '/state', serializeSaveState(state));
   }
 
   async loadGame() {
     if (!this.token) return null;
     const data = await this._request('GET', '/state');
-    return data.state;
+    return normalizeSaveState(data.state);
   }
 
   async deleteSave() {
@@ -86,9 +101,20 @@ class ApiClient {
     return data.stats;
   }
 
-  async updateStats(level, score, bombs = 0, timeMs = 0) {
+  async startRun(difficulty) {
     if (!this.token) return;
-    return this._request('POST', '/stats/update', { level, score, bombs, timeMs });
+    const data = await this._request('POST', '/runs', { difficulty });
+    return data.run;
+  }
+
+  async finishRun(runId, result) {
+    if (!this.token) return;
+    return this._request('POST', `/runs/${runId}/finish`, result);
+  }
+
+  async checkpointRun(runId, checkpoint) {
+    if (!this.token) return;
+    return this._request('POST', `/runs/${runId}/checkpoint`, checkpoint);
   }
 
   async getLeaderboard() {

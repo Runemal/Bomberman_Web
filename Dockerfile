@@ -21,8 +21,8 @@ COPY . .
 RUN npm run build
 
 # Expose ports
-EXPOSE 3000 3001
+EXPOSE 3000
 
 # Start both servers. `trap 'kill 0'` forwards SIGTERM/SIGINT to the whole
 # process group so `docker stop` shuts down both processes cleanly.
-CMD ["sh", "-c", "trap 'kill 0' EXIT INT TERM; node server.js & npx vite preview --host 0.0.0.0 --port 3000"]
+CMD ["sh", "-c", "trap 'kill 0' EXIT INT TERM; node server.js & node frontend-server.js"]

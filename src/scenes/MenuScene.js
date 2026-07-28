@@ -35,15 +35,25 @@ export default class MenuScene extends Phaser.Scene {
       }).setOrigin(0.5);
     }
 
-    // Check for saved game
+    // Load resumable progress and verified records for the authenticated home screen.
     let savedState = null;
+    let myStats = null;
+    let statsError = null;
     if (api.isLoggedIn()) {
-      try { savedState = await api.loadGame(); } catch (e) { /* no save */ }
+      const [saveResult, statsResult] = await Promise.allSettled([
+        api.loadGame(),
+        api.getStats(),
+      ]);
+      if (saveResult.status === 'fulfilled') savedState = saveResult.value;
+      if (statsResult.status === 'fulfilled') myStats = statsResult.value;
+      else statsError = statsResult.reason;
+
+      this._drawPlayerSummary(cx, savedState, myStats, statsError);
     }
 
     // Difficulty selection
     this.selectedDifficulty = 'MEDIUM';
-    const diffY = 105;
+    const diffY = api.isLoggedIn() ? 170 : 105;
     this.add.text(cx, diffY, 'Сложность:', {
       fontSize: '13px', fontFamily: 'monospace', color: '#888',
     }).setOrigin(0.5);
@@ -69,7 +79,7 @@ export default class MenuScene extends Phaser.Scene {
 
     // Menu items
     const menuItems = [];
-    let y = 175;
+    let y = api.isLoggedIn() ? 240 : 175;
 
     if (savedState) {
       menuItems.push({
@@ -160,6 +170,46 @@ export default class MenuScene extends Phaser.Scene {
     }).setOrigin(0.5);
   }
 
+  _drawPlayerSummary(cx, savedState, myStats, statsError) {
+    const cardY = 88;
+    const cardW = 430;
+    const cardH = 64;
+    const card = this.add.graphics();
+    card.fillStyle(0x111122, 0.9);
+    card.fillRoundedRect(cx - cardW / 2, cardY, cardW, cardH, 8);
+    card.lineStyle(1, savedState ? 0x996622 : 0x333355);
+    card.strokeRoundedRect(cx - cardW / 2, cardY, cardW, cardH, 8);
+
+    const lines = [];
+    if (savedState) {
+      const seconds = Math.floor((savedState.totalTimeMs || 0) / 1000);
+      const time = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      lines.push(
+        `💾 Текущий прогресс: Ур.${savedState.level + 1}  ★${savedState.score}  ` +
+        `♥${savedState.lives}  ⏱${time}`,
+      );
+    } else {
+      lines.push('💾 Сохранённого прохождения пока нет');
+    }
+
+    if (myStats?.games_played) {
+      lines.push(
+        `🏆 Рекорд: Ур.${myStats.max_level + 1}  ★${myStats.max_score}  ` +
+        `Завершено игр: ${myStats.games_played}`,
+      );
+    } else if (statsError) {
+      lines.push('⚠ Официальная статистика временно недоступна');
+    } else {
+      lines.push('🏆 Официальный рейтинг: пока без завершённых игр');
+    }
+
+    this.add.text(cx, cardY + 14, lines.join('\n'), {
+      fontSize: '11px', fontFamily: 'monospace',
+      color: savedState ? '#ffcc77' : '#8888aa',
+      align: 'center', lineSpacing: 6,
+    }).setOrigin(0.5, 0);
+  }
+
   _updateDiff(diffKeys) {
     this.diffTexts.forEach(({ txt, key }) => {
       const d = DIFFICULTY[key];
@@ -186,18 +236,34 @@ export default class MenuScene extends Phaser.Scene {
       level: savedState.level,
       score: savedState.score,
       lives: savedState.lives,
-      savedPowerUps: savedState.powerups || [],
-      difficulty: this.selectedDifficulty,
-      bombsUsed: savedState.bombs_used || 0,
-      totalTimeMs: savedState.total_time_ms || 0,
+      savedPowerUps: savedState.savedPowerUps,
+      difficulty: savedState.difficulty,
+      bombsUsed: savedState.bombsUsed,
+      totalTimeMs: savedState.totalTimeMs,
+      runSeed: savedState.runSeed || undefined,
+      runId: savedState.runId || null,
     });
   }
 
-  _newGame() {
-    if (api.isLoggedIn()) api.deleteSave().catch(() => {});
+  async _newGame() {
+    if (this.isStartingGame) return;
+    this.isStartingGame = true;
+
+    let run = null;
+    if (api.isLoggedIn()) {
+      try {
+        await api.deleteSave();
+        run = await api.startRun(this.selectedDifficulty);
+      } catch (error) {
+        console.error('Failed to start verified run:', error);
+      }
+    }
+
     this.scene.start('GameScene', {
       level: 0, score: 0, lives: 3, savedPowerUps: [],
       difficulty: this.selectedDifficulty,
+      runSeed: run?.seed,
+      runId: run?.id || null,
     });
   }
 }

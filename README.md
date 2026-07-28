@@ -8,6 +8,8 @@ Bomberman Web — веб-версия классического Бомберм�
 npm run dev          # Frontend (Vite, http://localhost:3000)
 npm run server       # Backend API (Express + SQLite, http://localhost:3001)
 npm run build        # Production build → dist/
+npm test             # Регрессионные тесты механики взрывов
+npm run serve:frontend # Production frontend + /api proxy
 
 # Docker
 docker-compose up -d # Build and run both services
@@ -20,7 +22,7 @@ docker-compose up -d # Build and run both services
 - **Backend**: Node.js + Express + better-sqlite3
 - **DB**: SQLite (bomberman.db) — параметризованные запросы (защита от SQL-инъекций)
 - **API Security**: rate limiting (register: 5/min, login: 10/min, stats: 30/min), input sanitization, `express.json({ limit: '10kb' })`
-- **Docker**: Multi-stage build, ports 3000 (frontend) + 3001 (API)
+- **Docker**: Multi-stage build; наружу опубликован только frontend `3000`, API закрыт внутренним proxy
 
 ### Фло сцены
 ```
@@ -33,6 +35,25 @@ BootScene → LoginScene → MenuScene → GameScene → GameOverScene
 - Viewport: 768×624 (scrollable)
 - Camera follows player, HUD fixed (setScrollFactor(0))
 - Enemies continue moving off-screen
+
+### Надёжность игровой механики
+
+- Строго одна активная бомба на клетку, включая рестарты уровней
+- Цепные взрывы рассчитываются по неизменяемому снимку карты и не проходят через стены/блоки
+- Пауза останавливает физику и таймеры бомб
+- Выход гарантированно спрятан под одним из разрушаемых блоков
+- Прогресс уровня и итог игры учитываются раздельно, без повторного начисления статистики
+- Seed прохождения восстанавливает карту, врагов и скрытый выход
+- Умные враги используют поиск пути, трусливые — поиск безопасной клетки
+- Сохранения v3 мигрируют старые записи и сохраняют seed, runId и сложность
+- Серверные сессии хранятся в SQLite как SHA-256 с TTL
+- Сохранения не влияют на рейтинг; leaderboard строится только по одноразовым проверенным runId
+- Пройденные карты активного забега видны как checkpoint, но не влияют на рейтинг до Game Over
+- «Сохранить и выйти» показывает текущий уровень, очки, жизни и время в личной статистике
+- После входа главный экран сразу показывает карточку сохранённого прогресса и проверенных рекордов
+- Герои имеют два кадра ходьбы, а противники — отдельные силуэты и анимацию движения
+- Сервер отклоняет невозможные уровень, очки, время и частоту установки бомб
+- Docker публикует только порт 3000; API 3001 закрыт внешне
 
 
 ## Структура проекта
@@ -81,7 +102,9 @@ BootScene → LoginScene → MenuScene → GameScene → GameOverScene
 | POST | `/api/state` | Сохранить игру | Да |
 | DELETE | `/api/state` | Удалить сохранение | Да |
 | GET | `/api/stats` | Статистика игрока | Да |
-| POST | `/api/stats/update` | Обновить статистику | Да |
+| POST | `/api/runs` | Начать проверяемый забег | Да |
+| POST | `/api/runs/:runId/checkpoint` | Записать прогресс после уровня | Да |
+| POST | `/api/runs/:runId/finish` | Завершить проверяемый забег | Да |
 | GET | `/api/leaderboard` | Топ-10 игроков | Нет |
 
 ### Middleware
@@ -138,10 +161,12 @@ BootScene → LoginScene → MenuScene → GameScene → GameOverScene
 - `createPlayer(nick, hash)` — создать игрока
 - `getPlayerByNick(nick)` — найти по нику
 - `getPlayerById(id)` — найти по ID
-- `updateStats(playerId, {level, score, bombs, timeMs})` — обновить статистику
-- `getStats(playerId)` — получить статистику
+- `recordRunCheckpoint(...)` — обновить прогресс активного забега
+- `getActiveRunProgress(playerId)` — получить текущий checkpoint
+- `getStats(playerId)` — статистика только из verified runs
 - `saveGameState(playerId, state)` — сохранить игру
 - `loadGameState(playerId)` — загрузить сохранение
+- `getSavedProgress(playerId)` — показать владельцу сохранённый прогресс
 - `deleteGameState(playerId)` — удалить сохранение
 - `getLeaderboard(limit)` — таблица лидеров
 
@@ -194,7 +219,8 @@ BootScene → LoginScene → MenuScene → GameScene → GameOverScene
 - `logout()` — очищает token
 - `isLoggedIn()` — проверка авторизации
 - `saveGame(state)` / `loadGame()` / `deleteSave()` — управление сохранением
-- `getStats()` / `updateStats(level, score, bombs, timeMs)` — статистика
+- `getStats()` — проверенная статистика, checkpoint и сохранённый прогресс
+- `startRun(difficulty)` / `checkpointRun(...)` / `finishRun(...)` — рейтинговые забеги
 - `getLeaderboard()` — таблица лидеров
 
 ---
@@ -286,9 +312,8 @@ BootScene → LoginScene → MenuScene → GameScene → GameOverScene
 
 | Метод | Описание |
 |-------|----------|
-| `explode()` | Взрыв: очистка `_bombCells`, emit события, destroy |
+| `explode()` | Единоразовый взрыв и безопасное удаление через BombManager |
 | `manualDetonate()` | Ручной подрыв |
-| `chainExplode()` | Каскадный взрыв (от другой бомбы) |
 
 ---
 
@@ -309,8 +334,8 @@ BootScene → LoginScene → MenuScene → GameScene → GameOverScene
 Генерирует все игровые текстуры через Phaser Graphics API:
 
 - `floor`, `wall`, `block` — тайлы карты
-- `player0..4` — 5 стилей игрока
-- `enemy-normal/fast/smart/coward/ghost/hunter` — враги
+- `player0..4` и `player*-walk1/2` — 5 трёхкадровых стилей игрока
+- `enemy-*` и `enemy-*-move` — два кадра для 6 типов врагов
 - `bomb` — бомба
 - `explosion`, `explosion-h`, `explosion-v`, `explosion-end-*` — взрыв
 - `powerup-*` — 7 типов призов
@@ -361,7 +386,7 @@ BootScene → LoginScene → MenuScene → GameScene → GameOverScene
 ### create()
 
 1. Инициализация групп (bombs, enemies, powerups, wallTiles, blockTiles)
-2. `_bombCells` Set — отслеживание занятых клеток
+2. `CellRegistry` + `BombManager` — атомарный реестр клеток
 3. Генерация карты (`getLevelConfig`)
 4. Создание игрока с выбранным спрайтом
 5. Спавн врагов с множителем скорости

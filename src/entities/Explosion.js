@@ -1,5 +1,7 @@
 import Phaser from 'phaser';
-import { TILE_SIZE, EXPLOSION_DURATION } from '../config.js';
+import {
+  TILE_SIZE, EXPLOSION_DURATION, EXPLOSION_HITBOX_INSET, HUD_HEIGHT,
+} from '../config.js';
 
 export default class Explosion extends Phaser.GameObjects.Sprite {
   /**
@@ -10,7 +12,7 @@ export default class Explosion extends Phaser.GameObjects.Sprite {
    */
   constructor(scene, row, col, type = 'center') {
     const x = col * TILE_SIZE + TILE_SIZE / 2;
-    const y = row * TILE_SIZE + TILE_SIZE / 2;
+    const y = row * TILE_SIZE + TILE_SIZE / 2 + HUD_HEIGHT;
 
     const textureMap = {
       center: 'explosion',
@@ -29,6 +31,11 @@ export default class Explosion extends Phaser.GameObjects.Sprite {
 
     scene.add.existing(this);
     scene.physics.add.existing(this);
+    this.body.setSize(
+      TILE_SIZE - EXPLOSION_HITBOX_INSET * 2,
+      TILE_SIZE - EXPLOSION_HITBOX_INSET * 2,
+      true,
+    );
     this.body.setImmovable(true);
     this.setDepth(4);
 

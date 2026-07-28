@@ -5,11 +5,18 @@ import {
   POWERUP_DROP_CHANCE, DIFFICULTY,
 } from '../config.js';
 import MapGenerator from '../map/MapGenerator.js';
+import MapValidator from '../map/MapValidator.js';
 import Player from '../entities/Player.js';
 import Bomb from '../entities/Bomb.js';
 import Explosion from '../entities/Explosion.js';
 import Enemy from '../entities/Enemy.js';
 import PowerUp from '../entities/PowerUp.js';
+import BombManager from '../game/BombManager.js';
+import CellRegistry from '../game/CellRegistry.js';
+import PauseController from '../game/PauseController.js';
+import SceneEventBindings from '../game/SceneEventBindings.js';
+import { createRandom, createRunSeed, deriveSeed, randomInt } from '../game/SeededRandom.js';
+import { entityIntersectsCells } from '../game/GridGeometry.js';
 import api from '../api.js';
 
 export default class GameScene extends Phaser.Scene {
@@ -25,31 +32,60 @@ export default class GameScene extends Phaser.Scene {
     this.difficulty = data.difficulty || 'MEDIUM';
     this.acquiredPowerUps = [...this.savedPowerUps];
     this.isPaused = false;
+    this.isExiting = false;
     this.gameOverTriggered = false;
     this.doorSpawned = false;
     this.door = null;
     this.spawnedPowerUpCount = 0;
     this.bombsUsed = data.bombsUsed || 0;
-    this.levelStartTime = Date.now();
+    this.levelElapsedMs = 0;
     this.totalTimeMs = data.totalTimeMs || 0; // Accumulated time from previous levels
+    this.runSeed = data.runSeed || createRunSeed();
+    this.runId = data.runId || null;
   }
 
   create() {
     const diffCfg = DIFFICULTY[this.difficulty] || DIFFICULTY.MEDIUM;
     this.diffCfg = diffCfg;
+    this.pauseController = new PauseController(this);
+    // Clock pause state survives a Scene shutdown/restart in Phaser.
+    this.pauseController.reset();
 
     // Groups
-    this._bombCells = new Set(); // Track occupied bomb cells
+    this.mapObjects = new CellRegistry();
     this.bombs = this.add.group();
     this.explosions = this.add.group();
     this.enemies = this.add.group();
     this.powerups = this.add.group();
     this.wallTiles = this.physics.add.staticGroup();
     this.blockTiles = this.physics.add.staticGroup();
+    this.bombManager = new BombManager({
+      registry: this.mapObjects,
+      group: this.bombs,
+      createBomb: data => new Bomb(
+        this,
+        data.row,
+        data.col,
+        data.range,
+        data.owner,
+        data.manual,
+      ),
+    });
 
     // Generate map
     const levelCfg = getLevelConfig(this.currentLevel);
-    this.grid = MapGenerator.generate(levelCfg.blockDensity, 1);
+    this.mapRandom = createRandom(deriveSeed(this.runSeed, this.currentLevel, 'map'));
+    this.spawnRandom = createRandom(deriveSeed(this.runSeed, this.currentLevel, 'spawns'));
+    this.doorRandom = createRandom(deriveSeed(this.runSeed, this.currentLevel, 'door'));
+    this.grid = MapGenerator.generate(levelCfg.blockDensity, 1, this.mapRandom);
+    const mapValidation = MapValidator.validateGeneratedMap(
+      this.grid,
+      MapGenerator.getSpawns(1),
+    );
+    if (!mapValidation.valid) {
+      throw new Error(`Некорректная карта: ${mapValidation.errors.join(', ')}`);
+    }
+    this.hiddenDoorCell = this._chooseHiddenDoorCell();
     this._drawMap();
 
     // Player (use selected sprite)
@@ -72,7 +108,21 @@ export default class GameScene extends Phaser.Scene {
 
     // Enemies (with speed multiplier from difficulty)
     const totalEnemies = levelCfg.enemies.reduce((s, e) => s + e.count, 0);
-    const enemySpawns = MapGenerator.getEnemySpawns(this.grid, totalEnemies, 1);
+    const enemySpawns = MapGenerator.getEnemySpawns(
+      this.grid,
+      totalEnemies,
+      1,
+      this.spawnRandom,
+    );
+    const entityValidation = MapValidator.validateEntities(
+      this.grid,
+      spawns[0],
+      enemySpawns,
+      this.hiddenDoorCell,
+    );
+    if (!entityValidation.valid) {
+      throw new Error(`Недостижимые объекты уровня: ${entityValidation.errors.join(', ')}`);
+    }
     let spawnIdx = 0;
     for (const group of levelCfg.enemies) {
       for (let i = 0; i < group.count; i++) {
@@ -89,10 +139,7 @@ export default class GameScene extends Phaser.Scene {
     this._setupCollisions();
 
     // Events
-    this.events.on('place-bomb', this._onPlaceBomb, this);
-    this.events.on('bomb-exploded', this._onBombExploded, this);
-    this.events.on('enemy-killed', this._onEnemyKilled, this);
-    this.events.on('player-died', this._onPlayerDied, this);
+    this._bindSceneEvents();
 
     // HUD
     this._createHUD();
@@ -115,33 +162,36 @@ export default class GameScene extends Phaser.Scene {
 
     // Escape key
     this.input.keyboard.on('keydown-ESC', () => {
-      if (this.isPaused) this._resumeGame();
+      if (this.gameOverTriggered || this.isExiting) return;
+      if (this.pauseController.menuOpen) this._resumeGame();
       else this._showPauseMenu();
     });
 
     // Pause menu keyboard nav
     this.input.keyboard.on('keydown-UP', () => {
-      if (!this.isPaused) return;
+      if (!this.pauseController.menuOpen || this.isExiting) return;
       this.pauseSelected = Math.max(0, this.pauseSelected - 1);
       this._updatePauseSelection();
     });
     this.input.keyboard.on('keydown-DOWN', () => {
-      if (!this.isPaused) return;
+      if (!this.pauseController.menuOpen || this.isExiting) return;
       this.pauseSelected = Math.min(this.pauseItems.length - 1, this.pauseSelected + 1);
       this._updatePauseSelection();
     });
     this.input.keyboard.on('keydown-ENTER', () => {
-      if (!this.isPaused) return;
+      if (!this.pauseController.menuOpen || this.isExiting) return;
       this.pauseActions[this.pauseSelected]();
     });
     this.input.keyboard.on('keydown-SPACE', () => {
-      if (!this.isPaused) return;
+      if (!this.pauseController.menuOpen || this.isExiting) return;
       this.pauseActions[this.pauseSelected]();
     });
   }
 
   update(time, delta) {
     if (this.isPaused) return;
+
+    this.levelElapsedMs += delta || 0;
 
     this.player.update(delta);
     this.enemies.getChildren().forEach(e => {
@@ -174,6 +224,20 @@ export default class GameScene extends Phaser.Scene {
     }
   }
 
+  _bindSceneEvents() {
+    this._sceneEventBindings = new SceneEventBindings(this.events, this);
+    this._sceneEventBindings.bind([
+      { event: 'place-bomb', handler: this._onPlaceBomb },
+      { event: 'bomb-exploded', handler: this._onBombExploded },
+      { event: 'enemy-killed', handler: this._onEnemyKilled },
+      { event: 'player-died', handler: this._onPlayerDied },
+    ], Phaser.Scenes.Events.SHUTDOWN);
+  }
+
+  _unbindSceneEvents() {
+    this._sceneEventBindings?.unbind();
+  }
+
   // ─── Map ────────────────────────────────────────────
 
   _drawMap() {
@@ -187,13 +251,41 @@ export default class GameScene extends Phaser.Scene {
         if (cell === CELL.WALL) {
           const w = this.wallTiles.create(x, y, 'wall');
           w.setDepth(1); w.body.setSize(TILE_SIZE, TILE_SIZE); w.refreshBody();
+          w.gridRow = row; w.gridCol = col;
+          this.mapObjects.register('wall', row, col, w);
         } else if (cell === CELL.BLOCK) {
           const b = this.blockTiles.create(x, y, 'block');
           b.setDepth(1); b.gridRow = row; b.gridCol = col;
           b.body.setSize(TILE_SIZE, TILE_SIZE); b.refreshBody();
+          this.mapObjects.register('block', row, col, b);
         }
       }
     }
+  }
+
+  _chooseHiddenDoorCell() {
+    const candidates = [];
+    for (let row = 1; row < this.grid.length - 1; row++) {
+      for (let col = 1; col < this.grid[row].length - 1; col++) {
+        if (this.grid[row][col] === CELL.BLOCK) candidates.push({ row, col });
+      }
+    }
+
+    // The normal generator always produces many blocks, but keep custom or
+    // unusually sparse maps completable too.
+    if (candidates.length === 0) {
+      for (let row = this.grid.length - 2; row > 1; row--) {
+        for (let col = this.grid[row].length - 2; col > 1; col--) {
+          if (this.grid[row][col] === CELL.FLOOR) {
+            this.grid[row][col] = CELL.BLOCK;
+            return { row, col };
+          }
+        }
+      }
+      return null;
+    }
+
+    return candidates[randomInt(this.doorRandom, 0, candidates.length - 1)];
   }
 
   // ─── Collisions ─────────────────────────────────────
@@ -204,11 +296,11 @@ export default class GameScene extends Phaser.Scene {
     this.physics.add.collider(this.enemies, this.wallTiles);
     this.physics.add.collider(this.enemies, this.blockTiles, null, (enemy) => !enemy.canPassWalls, this);
 
-    this.physics.add.collider(this.player, this.bombs, (player, bomb) => {
+    this.physics.add.collider(this.player, this.bombs, null, (player, bomb) => {
       if (player.insideBomb === bomb) return false;
       if (player.canPassBombs) return false;
       return true;
-    });
+    }, this);
 
     this.physics.add.collider(this.enemies, this.bombs);
 
@@ -222,26 +314,31 @@ export default class GameScene extends Phaser.Scene {
     });
 
     this.physics.add.overlap(this.player, this.powerups, (player, pu) => {
+      this.mapObjects.unregister('powerup', pu.gridRow, pu.gridCol, pu);
       player.addPowerUp(pu.powerType);
       this._showPowerUpText(player, pu.powerType);
       pu.destroy();
     });
+
+    // Fire remains dangerous for the full visual lifetime, not only on the
+    // exact frame in which the bomb is resolved.
+    this.physics.add.overlap(this.player, this.explosions, player => player.die());
+    this.physics.add.overlap(this.enemies, this.explosions, enemy => enemy.die());
   }
 
   // ─── Bomb Logic ─────────────────────────────────────
 
   _onPlaceBomb({ row, col, range, owner, manual }) {
-    this.bombsUsed++;
-    const bomb = new Bomb(this, row, col, range, owner, manual);
-    bomb.placedBy = owner;
-    owner.insideBomb = bomb;
-    this.bombs.add(bomb);
+    const result = this.bombManager.place({ row, col, range, owner, manual });
+    if (result.created) this.bombsUsed++;
+    return result.bomb;
   }
 
-  _onBombExploded({ row, col, range }) {
+  _onBombExploded(payload) {
     // Phase 1: Collect ALL explosion data (no grid mutation, no chain triggers)
-    const { allCells, blocksToDestroy, bombsToChain } =
-      this._collectExplosionData(row, col, range);
+    const result = this.bombManager.resolve(payload, this.grid);
+    if (!result) return;
+    const { allCells, blocksToDestroy } = result;
 
     // Phase 2: Destroy blocks
     for (const { row: br, col: bc } of blocksToDestroy) {
@@ -254,113 +351,30 @@ export default class GameScene extends Phaser.Scene {
       this._createExplosion(r, c, 'center');
     }
 
-    // Phase 4: Clean up chain bombs directly (no recursive _onBombExploded)
-    // All explosion data was already collected by BFS in Phase 1 on the ORIGINAL grid.
-    // Re-triggering _onBombExploded would re-collect on the MUTATED grid (blocks destroyed),
-    // allowing explosions to propagate through destroyed blocks — which is a bug.
-    for (const bomb of bombsToChain) {
-      if (bomb.exploding) continue;
-      bomb.exploding = true;
-
-      // Free the cell
-      if (this._bombCells) {
-        this._bombCells.delete(`${bomb.gridRow},${bomb.gridCol}`);
-      }
-
-      // Kill animations
-      this.tweens.killTweensOf(bomb);
-
-      // Clean up timers/indicators
-      if (bomb.timer) bomb.timer.remove();
-      if (bomb.manualIndicator) bomb.manualIndicator.destroy();
-
-      // Remove from scene
-      bomb.setActive(false);
-      bomb.setVisible(false);
-      bomb.body.enable = false;
-      bomb.destroy();
-    }
-
-    // Phase 5: Check hits
+    // Phase 4: Check hits (chained bombs were cleaned up by BombManager)
     this._checkExplosionHits(allCells);
-  }
-
-  /**
-   * Collect all explosion data without mutating the grid.
-   * Returns: { allCells: Set, blocksToDestroy: Array, bombsToChain: Array }
-   */
-  _collectExplosionData(row, col, range) {
-    const allCells = new Set();
-    const blocksToDestroy = [];
-    const bombsToChain = [];
-
-    // Only process the original bomb's range — no chain bomb range extension.
-    // Chain bombs within range "pop" at their position but do NOT spread further.
-    // Each direction stops at the FIRST wall or block — classic Bomberman rules.
-    const dirs = [
-      { dr: -1, dc: 0 }, { dr: 1, dc: 0 },
-      { dr: 0, dc: -1 }, { dr: 0, dc: 1 },
-    ];
-
-    // The bomb's own cell
-    allCells.add(`${row},${col}`);
-
-    for (const { dr, dc } of dirs) {
-      for (let i = 1; i <= range; i++) {
-        const nr = row + dr * i;
-        const nc = col + dc * i;
-
-        if (nr < 0 || nr >= GRID_ROWS || nc < 0 || nc >= GRID_COLS) break;
-
-        const cell = this.grid[nr][nc];
-
-        // Wall stops explosion completely
-        if (cell === CELL.WALL) break;
-
-        // Block is destroyed but stops propagation
-        if (cell === CELL.BLOCK) {
-          allCells.add(`${nr},${nc}`);
-          blocksToDestroy.push({ row: nr, col: nc });
-          break; // Stop at first block — do NOT continue past it
-        }
-
-        // Floor cell — add to explosion
-        allCells.add(`${nr},${nc}`);
-
-        // Check for chain bomb at this cell (collect for cleanup, don't extend range)
-        const chainBomb = this.bombs.getChildren().find(
-          b => b.active && !b.exploding && b.gridRow === nr && b.gridCol === nc
-        );
-        if (chainBomb && !bombsToChain.includes(chainBomb)) {
-          bombsToChain.push(chainBomb);
-        }
-      }
-    }
-
-    return { allCells, blocksToDestroy, bombsToChain };
   }
 
   _createExplosion(row, col, type) {
     const exp = new Explosion(this, row, col, type);
-    exp.x = col * TILE_SIZE + TILE_SIZE / 2;
-    exp.y = row * TILE_SIZE + TILE_SIZE / 2 + HUD_HEIGHT;
     this.explosions.add(exp);
   }
 
   _destroyBlock(row, col) {
     this.grid[row][col] = CELL.FLOOR;
-    const block = this.blockTiles.getChildren().find(
-      b => b.active && b.gridRow === row && b.gridCol === col
-    );
+    const block = this.mapObjects.get('block', row, col);
     if (block) {
+      this.mapObjects.unregister('block', row, col, block);
       this.tweens.add({
         targets: block, scaleX: 0, scaleY: 0, alpha: 0, duration: 200,
         onComplete: () => block.destroy(),
       });
     }
 
-    // Maybe spawn door (once per level, low chance)
-    if (!this.doorSpawned && Math.random() < 0.08) {
+    // The exit is assigned to a block when the map is created, so every level
+    // remains completable even if the player destroys every block.
+    if (!this.doorSpawned && this.hiddenDoorCell &&
+        row === this.hiddenDoorCell.row && col === this.hiddenDoorCell.col) {
       this._spawnDoor(row, col);
       this.doorSpawned = true;
       return; // Don't spawn power-up with door
@@ -370,7 +384,10 @@ export default class GameScene extends Phaser.Scene {
     const maxPU = this.diffCfg.maxPowerUps;
     if (this.spawnedPowerUpCount < maxPU && Math.random() < POWERUP_DROP_CHANCE) {
       const type = POWERUP_TYPES[Phaser.Math.Between(0, POWERUP_TYPES.length - 1)];
-      this.powerups.add(new PowerUp(this, row, col, type));
+      const powerUp = new PowerUp(this, row, col, type);
+      const registration = this.mapObjects.register('powerup', row, col, powerUp);
+      if (registration.created) this.powerups.add(powerUp);
+      else powerUp.destroy();
       this.spawnedPowerUpCount++;
     }
   }
@@ -383,6 +400,7 @@ export default class GameScene extends Phaser.Scene {
     this.door.isOpen = false;
     this.door.gridRow = row;
     this.door.gridCol = col;
+    this.mapObjects.register('door', row, col, this.door);
 
     // Bob animation
     this.tweens.add({
@@ -407,16 +425,13 @@ export default class GameScene extends Phaser.Scene {
   }
 
   _checkExplosionHits(cells) {
-    if (!this.player.alive) return;
-    const pr = Math.floor((this.player.y - HUD_HEIGHT) / TILE_SIZE);
-    const pc = Math.floor(this.player.x / TILE_SIZE);
-    if (cells.has(`${pr},${pc}`)) this.player.die();
+    if (this.player.alive && entityIntersectsCells(this.player, cells)) {
+      this.player.die();
+    }
 
     this.enemies.getChildren().forEach(e => {
       if (!e.active || !e.alive) return;
-      const er = Math.floor((e.y - HUD_HEIGHT) / TILE_SIZE);
-      const ec = Math.floor(e.x / TILE_SIZE);
-      if (cells.has(`${er},${ec}`)) e.die();
+      if (entityIntersectsCells(e, cells)) e.die();
     });
   }
 
@@ -454,6 +469,7 @@ export default class GameScene extends Phaser.Scene {
   // ─── Events ─────────────────────────────────────────
 
   _onEnemyKilled() {
+    if (this.gameOverTriggered) return;
     this.score += 100;
   }
 
@@ -462,15 +478,7 @@ export default class GameScene extends Phaser.Scene {
     this.lives--;
 
     // Remove all bombs placed by the dead player to prevent bomb count exploit
-    this.bombs.getChildren().filter(b => b.active && b.owner === this.player).forEach(b => {
-      if (this._bombCells) this._bombCells.delete(`${b.gridRow},${b.gridCol}`);
-      if (b.timer) b.timer.remove();
-      if (b.manualIndicator) b.manualIndicator.destroy();
-      this.tweens.killTweensOf(b);
-      b.setActive(false).setVisible(false);
-      b.body.enable = false;
-      b.destroy();
-    });
+    this.bombManager.destroyOwnerBombs(this.player);
 
     if (this.lives > 0) {
       const removed = this.player.removeLastPowerUp();
@@ -499,8 +507,7 @@ export default class GameScene extends Phaser.Scene {
     this.gameOverTriggered = true;
 
     // Freeze the game immediately to prevent bombs from killing the player
-    this.physics.pause();
-    this.isPaused = true;
+    this.pauseController.beginTransition();
 
     // +1 life notification
     const lifeText = this.add.text(this.player.x, this.player.y - 40, '♥ +1 жизнь!', {
@@ -512,11 +519,17 @@ export default class GameScene extends Phaser.Scene {
       onComplete: () => lifeText.destroy(),
     });
 
-    const levelTimeMs = Date.now() - this.levelStartTime;
+    const levelTimeMs = Math.round(this.levelElapsedMs);
     const totalTime = this.totalTimeMs + levelTimeMs;
 
-    if (api.isLoggedIn()) {
-      api.updateStats(this.currentLevel + 1, this.score, this.bombsUsed, totalTime).catch(() => {});
+    if (api.isLoggedIn() && this.runId) {
+      api.checkpointRun(this.runId, {
+        completedLevel: this.currentLevel,
+        reachedLevel: this.currentLevel + 1,
+        score: this.score,
+        bombs: this.bombsUsed,
+        timeMs: totalTime,
+      }).catch(error => console.error('Run checkpoint failed:', error));
     }
 
     this.time.delayedCall(500, () => {
@@ -528,6 +541,8 @@ export default class GameScene extends Phaser.Scene {
         difficulty: this.difficulty,
         bombsUsed: this.bombsUsed,
         totalTimeMs: totalTime,
+        runSeed: this.runSeed,
+        runId: this.runId,
       });
     });
   }
@@ -535,16 +550,25 @@ export default class GameScene extends Phaser.Scene {
   _triggerGameOver() {
     if (this.gameOverTriggered) return;
     this.gameOverTriggered = true;
+    this.pauseController.beginTransition();
 
-    const levelTimeMs = Date.now() - this.levelStartTime;
+    const levelTimeMs = Math.round(this.levelElapsedMs);
     const totalTime = this.totalTimeMs + levelTimeMs;
 
-    if (api.isLoggedIn()) {
-      api.updateStats(this.currentLevel, this.score, this.bombsUsed, totalTime).catch(() => {});
-      api.deleteSave().catch(() => {});
+    let finishPromise = Promise.resolve();
+    if (api.isLoggedIn() && this.runId) {
+      finishPromise = api.finishRun(this.runId, {
+        level: this.currentLevel,
+        score: this.score,
+        bombs: this.bombsUsed,
+        timeMs: totalTime,
+      }).catch(error => console.error('Run verification failed:', error));
     }
+    if (api.isLoggedIn()) api.deleteSave().catch(() => {});
 
-    this.time.delayedCall(2000, () => {
+    this.time.delayedCall(2000, async () => {
+      await finishPromise;
+      if (!this.scene.isActive()) return;
       this.scene.start('GameOverScene', {
         score: this.score,
         level: this.currentLevel,
@@ -556,8 +580,7 @@ export default class GameScene extends Phaser.Scene {
   // ─── Pause Menu ─────────────────────────────────────
 
   _showPauseMenu() {
-    this.isPaused = true;
-    this.physics.pause();
+    if (!this.pauseController.openMenu()) return;
 
     this.pauseOverlay = this.add.graphics();
     this.pauseOverlay.fillStyle(0x000000, 0.7);
@@ -617,8 +640,7 @@ export default class GameScene extends Phaser.Scene {
   }
 
   _resumeGame() {
-    this.isPaused = false;
-    this.physics.resume();
+    if (this.isExiting || !this.pauseController.closeMenu()) return;
     [this.pauseOverlay, this.pauseTitle, this.pauseContinue,
      this.pauseSave, this.pauseExit, this.pauseInfo].forEach(obj => {
       if (obj) obj.destroy();
@@ -626,7 +648,9 @@ export default class GameScene extends Phaser.Scene {
   }
 
   async _saveAndExit() {
-    const elapsed = Date.now() - this.levelStartTime;
+    if (this.isExiting) return;
+    this.isExiting = true;
+    const elapsed = Math.round(this.levelElapsedMs);
     if (api.isLoggedIn()) {
       try {
         await api.saveGame({
@@ -636,18 +660,20 @@ export default class GameScene extends Phaser.Scene {
           powerups: this.acquiredPowerUps,
           bombsUsed: this.bombsUsed,
           totalTimeMs: this.totalTimeMs + elapsed,
+          runSeed: this.runSeed,
+          runId: this.runId,
+          difficulty: this.difficulty,
         });
-        await api.updateStats(this.currentLevel, this.score, this.bombsUsed, this.totalTimeMs + elapsed);
       } catch (e) { console.error('Save failed:', e); }
     }
+    this.pauseController.prepareSceneExit();
     this.scene.start('MenuScene');
   }
 
   _exitNoSave() {
-    const elapsed = Date.now() - this.levelStartTime;
-    if (api.isLoggedIn()) {
-      api.updateStats(this.currentLevel, this.score, this.bombsUsed, this.totalTimeMs + elapsed).catch(() => {});
-    }
+    if (this.isExiting) return;
+    this.isExiting = true;
+    this.pauseController.prepareSceneExit();
     this.scene.start('MenuScene');
   }
 
@@ -711,8 +737,7 @@ export default class GameScene extends Phaser.Scene {
     this.hudDiff.setText(DIFFICULTY[this.difficulty]?.label || '');
 
     // Timer
-    const elapsed = Date.now() - this.levelStartTime;
-    const totalSec = Math.floor(elapsed / 1000);
+    const totalSec = Math.floor(this.levelElapsedMs / 1000);
     const min = Math.floor(totalSec / 60);
     const sec = totalSec % 60;
     this.hudTimer.setText(`⏱ ${min}:${String(sec).padStart(2, '0')}`);

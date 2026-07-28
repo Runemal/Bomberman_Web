@@ -20,6 +20,7 @@ export const CELL = {
 // Timing (ms)
 export const BOMB_TIMER = 3000;
 export const EXPLOSION_DURATION = 500;
+export const EXPLOSION_HITBOX_INSET = 4;
 export const INVINCIBLE_DURATION = 3000;
 export const SHIELD_DURATION = 8000;
 

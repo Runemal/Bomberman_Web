@@ -173,6 +173,12 @@ export default class LoginScene extends Phaser.Scene {
     }).setOrigin(0.5);
     try {
       const board = await api.getLeaderboard();
+      if (board.length === 0) {
+        this.add.text(cx, y + 20, 'Пока нет завершённых забегов', {
+          fontSize: '10px', fontFamily: 'monospace', color: '#666',
+        }).setOrigin(0.5);
+        return;
+      }
       board.slice(0, 5).forEach((e, i) => {
         this.add.text(cx, y + 16 + i * 15,
           `${i + 1}. ${e.nick}  ★${e.max_score}  Lv.${e.max_level + 1}`,
